@@ -6,6 +6,7 @@ import { useParams } from "next/navigation";
 import AppShell from "@/components/AppShell";
 import PdfOptionsModal, { PdfModalInfo } from "@/components/PdfOptionsModal";
 import VideoPlayerModal, { VideoModalInfo } from "@/components/VideoPlayerModal";
+import { fetchJsonWithRetry } from "@/lib/fetch-with-retry";
 
 type ResourceTab = "videos" | "notes" | "DppNotes" | "DppVideos" | "exercises";
 
@@ -77,14 +78,17 @@ export default function TopicResourcesPage() {
           page: "1",
           limit: "30",
         });
-        const res = await fetch(
+        const data = await fetchJsonWithRetry(
           `/api/batches/${encodeURIComponent(batchId)}/subjects/${encodeURIComponent(subjectId)}/contents?${qs.toString()}`,
+          3,
+          1200,
         );
-        const data = await res.json();
         if (data?.success) {
-          setItems(Array.isArray(data.data) ? data.data : []);
-          if (data.subject?.name) setSubjectName(data.subject.name);
-          if (data.topicMeta?.name) setChapterName(data.topicMeta.name);
+          setItems(Array.isArray(data.data) ? (data.data as ContentItem[]) : []);
+          const subj = data.subject as { name?: string } | null;
+          const topicMeta = data.topicMeta as { name?: string } | null;
+          if (subj?.name) setSubjectName(subj.name);
+          if (topicMeta?.name) setChapterName(topicMeta.name);
         } else {
           setItems([]);
         }
@@ -160,8 +164,17 @@ export default function TopicResourcesPage() {
           ))}
         </div>
       ) : items.length === 0 ? (
-        <div className="item-row justify-center py-12 text-[var(--text-muted)]">
-          No {TABS.find((t) => t.key === activeTab)?.label} available in this chapter.
+        <div className="item-row flex-col justify-center text-center py-12 gap-3">
+          <p className="text-[var(--text-muted)]">
+            No {TABS.find((t) => t.key === activeTab)?.label} available in this chapter yet.
+          </p>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => fetchTabItems(activeTab)}
+          >
+            Retry
+          </button>
         </div>
       ) : activeTab === "videos" || activeTab === "DppVideos" ? (
         <div className="list-stack">

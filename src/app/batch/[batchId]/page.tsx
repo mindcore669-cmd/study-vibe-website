@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import AppShell from "@/components/AppShell";
+import { fetchJsonWithRetry, sleep } from "@/lib/fetch-with-retry";
 
 interface SubjectItem {
   _id: string;
@@ -29,22 +30,61 @@ export default function BatchSubjectsPage() {
   const [details, setDetails] = useState<BatchDetails | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     if (!batchId) return;
-    setLoading(true);
-    fetch(`/api/batches/${encodeURIComponent(batchId)}/details`)
-      .then((r) => r.json())
-      .then((res) => {
-        if (res?.success && res?.data) {
-          setDetails(res.data);
-        } else {
-          setError(res?.error || "Failed to load batch subjects");
+    let cancelled = false;
+
+    const load = async () => {
+      setLoading(true);
+      setError("");
+      const url = `/api/batches/${encodeURIComponent(batchId)}/details`;
+
+      // Retry a few times: on a sleeping free-tier server the first calls can
+      // fail while it boots, and the first-ever open of a batch seeds its
+      // subjects/chapters in the DB.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const res = await fetchJsonWithRetry(url, 2, 1500);
+          if (cancelled) return;
+
+          if (res?.success && res?.data) {
+            const data = res.data as BatchDetails;
+            const subs = Array.isArray(data.subjects) ? data.subjects : [];
+            if (subs.length > 0 || attempt === 2) {
+              setDetails({ ...data, subjects: subs });
+              setLoading(false);
+              return;
+            }
+            // Empty subjects on an early attempt - the seed may still be
+            // running. Wait briefly and try again.
+            await sleep(1500);
+            continue;
+          }
+
+          if (attempt < 2) {
+            await sleep(1500);
+            continue;
+          }
+          setError((res?.error as string) || "Failed to load batch subjects");
+        } catch (err) {
+          if (cancelled) return;
+          if (attempt < 2) {
+            await sleep(1500);
+            continue;
+          }
+          setError(err instanceof Error ? err.message : "Network error");
         }
-      })
-      .catch((err) => setError(err.message || "Network error"))
-      .finally(() => setLoading(false));
-  }, [batchId]);
+      }
+      if (!cancelled) setLoading(false);
+    };
+
+    void load();
+    return () => {
+      cancelled = true;
+    };
+  }, [batchId, reloadKey]);
 
   return (
     <AppShell
@@ -63,10 +103,27 @@ export default function BatchSubjectsPage() {
               </div>
             ))}
           </div>
+          <p className="text-center text-sm text-[var(--text-muted)]">
+            Loading subjects… if this is the first visit after a while, the free server may
+            take up to a minute to wake up.
+          </p>
         </div>
       ) : error || !details ? (
-        <div className="item-row justify-center py-10 text-red-400">
-          {error || "Batch not found"}
+        <div className="item-row flex-col justify-center text-center py-10 gap-3">
+          <div className="text-red-400">{error || "Batch not found"}</div>
+          <button type="button" className="btn btn-primary" onClick={() => setReloadKey((k) => k + 1)}>
+            Retry
+          </button>
+        </div>
+      ) : details.subjects.length === 0 ? (
+        <div className="item-row flex-col justify-center text-center py-10 gap-3">
+          <p className="text-[var(--text-muted)]">
+            No subjects found for this batch yet. Please tap Retry — the server loads them on
+            first open.
+          </p>
+          <button type="button" className="btn btn-primary" onClick={() => setReloadKey((k) => k + 1)}>
+            Retry
+          </button>
         </div>
       ) : (
         <>

@@ -1,4 +1,4 @@
-import { and, asc, eq, or } from "drizzle-orm";
+import { and, asc, count, eq, or } from "drizzle-orm";
 import { db } from "@/db";
 import { contents, dppQuizzes, subjects, topics } from "@/db/schema";
 import { ensureBatchInDb } from "./batch-catalog";
@@ -604,7 +604,22 @@ export async function ensureBatchCurriculum(batchId: string) {
     .orderBy(asc(subjects.sortOrder));
 
   if (existingSubjects.length > 0) {
-    return { batch, subjects: existingSubjects };
+    // Self-heal partial seeds: if a previous first-open was interrupted after
+    // subjects were inserted but before chapters/contents landed, fall
+    // through and re-run the idempotent seed below (onConflictDoNothing)
+    // instead of forever returning empty chapters/lectures for this batch.
+    const [{ value: topicCount }] = await db
+      .select({ value: count() })
+      .from(topics)
+      .where(eq(topics.batchId, batch.id));
+    const [{ value: contentCount }] = await db
+      .select({ value: count() })
+      .from(contents)
+      .where(eq(contents.batchId, batch.id));
+
+    if (topicCount > 0 && contentCount > 0) {
+      return { batch, subjects: existingSubjects };
+    }
   }
 
   const template = getTemplateForCategory(batch.examCategory || "JEE");

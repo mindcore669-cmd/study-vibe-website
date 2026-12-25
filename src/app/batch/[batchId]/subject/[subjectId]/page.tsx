@@ -4,6 +4,7 @@ import React, { useEffect, useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import AppShell from "@/components/AppShell";
+import { fetchJsonWithRetry } from "@/lib/fetch-with-retry";
 
 interface TopicItem {
   _id: string;
@@ -23,25 +24,40 @@ export default function SubjectTopicsPage() {
   const [topics, setTopics] = useState<TopicItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     if (!batchId || !subjectId) return;
+    let cancelled = false;
     setLoading(true);
-    fetch(
+    setError("");
+
+    fetchJsonWithRetry(
       `/api/batches/${encodeURIComponent(batchId)}/subjects/${encodeURIComponent(subjectId)}/topics`,
+      3,
+      1500,
     )
-      .then((r) => r.json())
       .then((res) => {
+        if (cancelled) return;
         if (res?.success) {
-          setTopics(Array.isArray(res.data) ? res.data : []);
-          if (res.subject?.name) setSubjectName(res.subject.name);
+          setTopics(Array.isArray(res.data) ? (res.data as TopicItem[]) : []);
+          const subj = res.subject as { name?: string } | undefined;
+          if (subj?.name) setSubjectName(subj.name);
         } else {
-          setError(res?.error || "Failed to load chapters");
+          setError((res?.error as string) || "Failed to load chapters");
         }
       })
-      .catch((err) => setError(err.message || "Network error"))
-      .finally(() => setLoading(false));
-  }, [batchId, subjectId]);
+      .catch((err) => {
+        if (!cancelled) setError(err instanceof Error ? err.message : "Network error");
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [batchId, subjectId, reloadKey]);
 
   return (
     <AppShell
